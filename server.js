@@ -95,6 +95,9 @@ app.post("/api/transform", async (req, res) => {
         "Content-Type": "application/json",
         Authorization: `Bearer ${POE_API_KEY}`
       },
+      // Don't let a hung upstream hold the request (and the client's
+      // "processing" state) open forever.
+      signal: AbortSignal.timeout(90000),
       body: JSON.stringify({
         model: POE_MODEL,
         stream: false,
@@ -155,7 +158,9 @@ app.get("/api/image-proxy", async (req, res) => {
       return res.status(403).json({ error: "Host not allowed" });
     }
 
-    const upstream = await fetch(target);
+    const upstream = await fetch(target, {
+      signal: AbortSignal.timeout(20000)
+    });
     if (!upstream.ok) {
       return res.status(502).json({ error: `Upstream ${upstream.status}` });
     }

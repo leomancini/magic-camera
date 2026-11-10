@@ -110,14 +110,10 @@ const PhotoReveal = styled.img`
   width: 100%;
   height: 100%;
   object-fit: cover;
-  clip-path: ${(p) =>
-    p.$dragX < 0
-      ? `inset(0 ${-p.$dragX}px 0 0)`
-      : p.$dragX > 0
-      ? `inset(0 0 0 ${p.$dragX}px)`
-      : "inset(0 0 0 0)"};
-  filter: ${(p) => (p.$blur ? `blur(${p.$blur}px)` : "none")};
-  transform: scale(${(p) => p.$scale || 1});
+  /* clip-path, filter and transform take continuously varying values
+     (drag position, sampled blur/zoom), so they are set through the inline
+     style prop — interpolating them here would make styled-components
+     inject a new CSS rule for every distinct value. */
   ${(p) =>
     p.$processing &&
     css`
@@ -557,7 +553,7 @@ function App() {
   const isMirrored = !hasFacingControl || facing === "user";
 
   // Start / restart camera
-  const startCamera = useCallback(async (mode) => {
+  const startCamera = useCallback(async (mode, isRestart) => {
     try {
       setCamReady(false);
       if (streamRef.current) {
@@ -583,6 +579,11 @@ function App() {
       // desktop webcams (and virtual cameras like Continuity, OBS, etc.)
       // don't. This is more reliable than counting videoinput devices.
       const track = stream.getVideoTracks()[0];
+      // If the camera track dies (device glitch, OS reclaiming the camera),
+      // re-acquire it. Not fired by our own track.stop() calls.
+      track?.addEventListener("ended", () => {
+        if (streamRef.current === stream) startCamera(facingRef.current, true);
+      });
       const settings = track?.getSettings?.() || {};
       const caps = track?.getCapabilities?.() || {};
       const supportsFacing =
@@ -592,6 +593,12 @@ function App() {
     } catch (err) {
       console.error(err);
       setError("Couldn't open the camera. Check permissions.");
+      if (isRestart) {
+        // Keep trying to get a previously working camera back.
+        setTimeout(() => {
+          if (!streamRef.current) startCamera(facingRef.current, true);
+        }, 5000);
+      }
     }
   }, []);
 
@@ -923,7 +930,10 @@ function App() {
       const res = await fetch(`/api/transform?key=${encodeURIComponent(appKey)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ image: sourceImage, prompt: finalPrompt })
+        body: JSON.stringify({ image: sourceImage, prompt: finalPrompt }),
+        // Slightly longer than the server's own upstream timeout, so a hung
+        // request can't leave the app stuck in "processing".
+        signal: AbortSignal.timeout(100000)
       });
       const data = await res.json();
       if (!res.ok) {
@@ -935,12 +945,16 @@ function App() {
       const preload = new Image();
       preload.src = data.image;
       try {
-        if (preload.decode) await preload.decode();
-        else
-          await new Promise((res, rej) => {
-            preload.onload = res;
-            preload.onerror = rej;
-          });
+        // Bounded: a stalled image download must not hold up the result.
+        await Promise.race([
+          preload.decode
+            ? preload.decode()
+            : new Promise((res, rej) => {
+                preload.onload = res;
+                preload.onerror = rej;
+              }),
+          new Promise((res) => setTimeout(res, 15000))
+        ]);
       } catch {}
 
       // Hand the effects off to the new photo: sample whatever blur/zoom
@@ -1168,13 +1182,20 @@ function App() {
               src={history[viewIndex]}
               alt=""
               draggable={false}
-              $dragX={dragX}
               $dragging={isDragging}
-              $blur={blurPx}
               $blurAnim={blurAnim}
-              $scale={scale}
               $scaleAnim={scaleAnim}
               $processing={isProcessing}
+              style={{
+                clipPath:
+                  dragX < 0
+                    ? `inset(0 ${-dragX}px 0 0)`
+                    : dragX > 0
+                    ? `inset(0 0 0 ${dragX}px)`
+                    : "inset(0 0 0 0)",
+                filter: blurPx ? `blur(${blurPx}px)` : "none",
+                transform: `scale(${scale || 1})`
+              }}
             />
             {dragX !== 0 && (
               <RevealDivider
