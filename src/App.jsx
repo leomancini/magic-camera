@@ -1,6 +1,15 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import styled, { keyframes, css } from "styled-components";
 
+// AbortSignal.timeout needs Chrome 103+ / Safari 16+; fall back to a manual
+// AbortController on older browsers.
+function timeoutSignal(ms) {
+  if (AbortSignal.timeout) return AbortSignal.timeout(ms);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+
 const Stage = styled.div`
   position: fixed;
   top: 0;
@@ -933,7 +942,7 @@ function App() {
         body: JSON.stringify({ image: sourceImage, prompt: finalPrompt }),
         // Slightly longer than the server's own upstream timeout, so a hung
         // request can't leave the app stuck in "processing".
-        signal: AbortSignal.timeout(100000)
+        signal: timeoutSignal(100000)
       });
       const data = await res.json();
       if (!res.ok) {
